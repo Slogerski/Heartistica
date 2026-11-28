@@ -3,6 +3,50 @@
   "event": { "id": "none" },
   "categories": {
     "Event": [],
-    "Popular": ["resource_pack", "heartistica"]
+    "Popular": ["resource_pack", "heartistica"],
+    "Limited": [
+      {
+        "id": "candy_cane",
+        "name": "Candy Cane",
+        "image": "https://raw.githubusercontent.com/Slogerski/Heartistica/main/catalog/Event/Christmas/candy_cane.png",
+        "sha": "ba56128beff033d6c578f679be0401981b782f13"
+      },
+      {
+        "id": "christmas_star",
+        "name": "Christmas Star",
+        "image": "https://raw.githubusercontent.com/Slogerski/Heartistica/main/catalog/Event/Christmas/christmas_star.png",
+        "sha": "021d7ac20fc85b5b95fb19c29a58509b07eac69a"
+      },
+      {
+        "id": "christmas_tree",
+        "name": "Christmas Tree",
+        "image": "https://raw.githubusercontent.com/Slogerski/Heartistica/main/catalog/Event/Christmas/christmas_tree.png",
+        "sha": "c651e6ffb3e092ba7ba466c29227f73d23676980"
+      },
+      {
+        "id": "santa_heart",
+        "name": "Santa Heart",
+        "image": "https://raw.githubusercontent.com/Slogerski/Heartistica/main/catalog/Event/Christmas/santa_heart.png",
+        "sha": "6d198686173b9bfda102072bc184efcd35c85073"
+      },
+      {
+        "id": "turkey",
+        "name": "Turkey",
+        "image": "https://raw.githubusercontent.com/Slogerski/Heartistica/main/catalog/Event/Christmas/turkey.png",
+        "sha": "8e09a6855972b66db427da1fb2d54bc1618db798"
+      },
+      {
+        "id": "gift_heart",
+        "name": "Gift Heart",
+        "image": "https://raw.githubusercontent.com/Slogerski/Heartistica/main/catalog/Event/Christmas/gift_heart.png",
+        "sha": "e8ff62dce38beaa7146f0b1edfeedf0722b876bc"
+      },
+      {
+        "id": "reindeer",
+        "name": "Reindeer",
+        "image": "https://raw.githubusercontent.com/Slogerski/Heartistica/main/catalog/Event/Christmas/reindeer.png",
+        "sha": "10d4d6274047dc4e36ab780f725673ecf4459c3a"
+      }
+    ]
   }
 }
