@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "event": { "id": "none" },
+  "event": { "id": "christmas" },
   "categories": {
-    "Event": [],
+    "Event": ["christmas_stocking", "santa_heart", "turkey", "candy_cane", "christmas_tree"],
     "Popular": ["resource_pack", "heartistica"],
     "Limited": [
       {
