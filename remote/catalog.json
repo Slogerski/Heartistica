@@ -46,6 +46,12 @@
         "name": "Reindeer",
         "image": "https://raw.githubusercontent.com/Slogerski/Heartistica/main/catalog/Event/Christmas/reindeer.png",
         "sha": "10d4d6274047dc4e36ab780f725673ecf4459c3a"
+      },
+      {
+        "id": "christmas_stocking",
+        "name": "Christmas Stocking",
+        "image": "https://raw.githubusercontent.com/Slogerski/Heartistica/main/catalog/Event/Christmas/christmas_stocking.png",
+        "sha": "850840ef73a4914efe2537c5fd38c81a1a8f295a"
       }
     ]
   }
