@@ -42,6 +42,5 @@ final class OfficialWorldRender {
                     new TextFeatureRenderer.Submit(new Matrix4f(pose.last().pose()), x, 0,
                             text.getVisualOrderText(), false, Font.DisplayMode.NORMAL, light, color, 0, 0));
         }
-        void finish() {}
     }
 }

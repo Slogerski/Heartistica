@@ -37,6 +37,7 @@ sourceSets {
         java.include("pl/slogerski/heartistica/HeartSpriteBounds*.java")
         java.include("pl/slogerski/heartistica/Catalog*.java")
         java.include("pl/slogerski/heartistica/UiText.java")
+        java.include("pl/slogerski/heartistica/SettingsColors.java")
         java.include("pl/slogerski/heartistica/LanguageSettings*.java")
         java.include("pl/slogerski/heartistica/OgulniegaLanguage.java")
         java.include("com/ogulniega/OgulniegaModApi.java")

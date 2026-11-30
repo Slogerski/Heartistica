@@ -42,13 +42,14 @@ final class CatalogFailureTest {
 
     private static void verifyImages() throws Exception {
         var single = new HeartCatalog.Theme("test", "Test", "single", Map.of());
-        expectIo(() -> CatalogImages.decode(null), "missing image data is a recoverable image error");
-        expectIo(() -> CatalogImages.atlas(single, Map.of()), "missing single image does not throw a null pointer exception");
+        expectIo(() -> CatalogImages.read(null, false, false), "missing image data is a recoverable image error");
+        expectIo(() -> CatalogImages.prepare(single, Map.of(), true), "missing single image does not throw a null pointer exception");
         var sprites = new HeartCatalog.Theme("test", "Test", "sprites", Map.of());
-        expectIo(() -> CatalogImages.atlas(sprites, Map.of()), "missing full sprite is a recoverable image error");
-        byte[] full = image(16, 16), empty = image(8, 8);
-        expectIo(() -> CatalogImages.atlas(sprites, Map.of("full", full, "empty", empty)),
-                "mismatched empty sprite is rejected before deriving half hearts");
+        expectIo(() -> CatalogImages.prepare(sprites, Map.of(), true), "missing full sprite is a recoverable image error");
+        var full = CatalogImages.read(image(16, 16), false, false);
+        var empty = CatalogImages.read(image(8, 8), false, false);
+        expectIo(() -> CatalogImages.prepare(sprites, Map.of("full", full, "empty", empty), false),
+                "mismatched empty sprite is rejected during the dimension scan");
     }
 
     private static void verifyHeaders() throws Exception {

@@ -24,9 +24,9 @@ abstract class HeartConfigScreenBase extends Screen {
         return onCatalogRelease() || super.mouseReleased(click);
     }
     protected final void drawHeartBackground(DrawContext context, int mouseX, int mouseY, float delta) {
-        context.fill(0, 0, width, height, 0xE00B0E14);
+        context.fill(0, 0, width, height, SettingsColors.MENU_BACKGROUND);
     }
     @Override public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
-        context.fill(0, 0, width, height, 0xE00B0E14);
+        context.fill(0, 0, width, height, SettingsColors.MENU_BACKGROUND);
     }
 }

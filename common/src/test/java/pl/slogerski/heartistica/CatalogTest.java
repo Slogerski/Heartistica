@@ -22,7 +22,11 @@ public final class CatalogTest {
               "Event":["ice"],"Popular":["ice","resource_pack"],"limited":["Lód"]}}
             """;
     public static void main(String[] args) throws Exception {
-        check(HeartCatalog.parse(Files.readString(Path.of("remote/catalog.json"))).themes.size() >= 2, "project catalog matches the runtime schema");
+        var bundled = HeartCatalog.parse(Files.readString(Path.of("remote/catalog.json")));
+        check(bundled.themes.size() >= 2, "project catalog matches the runtime schema");
+        var inactive = HeartCatalog.parse(CATALOG.replace("\"winter\"", "\"none\""));
+        check(!inactive.eventActive(Instant.now()) && inactive.category("event").equals(List.of("ice")),
+                "event id none disables automatic selection and keeps the event row");
         HeartCatalog catalog = HeartCatalog.parse(CATALOG);
         check(catalog.categories.stream().map(HeartCatalog.Category::id).toList().equals(List.of("event", "popular", "zimowe", "limited")), "category order");
         check(catalog.category("limited").equals(List.of("ice")), "name references resolve");
@@ -48,11 +52,11 @@ public final class CatalogTest {
         byte[] image = image(9, 8);
         check(CatalogImages.matches(image, CatalogImages.sha(image, false)), "matching image hash");
         check(!CatalogImages.matches(image, "0".repeat(64)), "mismatching image hash");
-        var atlas = CatalogImages.atlas(catalog.themes.get("ice"), Map.of("image", image));
+        var atlas = singleImageAtlas(catalog.themes.get("ice"), image);
         check(atlas.width() == 9 && atlas.height() == 8 && atlas.atlasWidth() >= 55, "single PNG generates five sprites");
         check(ImageIO.read(new java.io.ByteArrayInputStream(atlas.png())).getRGB(1, 1) == 0xFFFF0000, "atlas preserves original color");
-        try { CatalogImages.decode(image(1281, 1)); throw new AssertionError("oversized image accepted"); } catch (IOException expected) { checks++; }
-        try { CatalogImages.decode(new byte[]{1, 2, 3}); throw new AssertionError("invalid image accepted"); } catch (IOException expected) { checks++; }
+        try { CatalogImages.read(image(1281, 1), true, false); throw new AssertionError("oversized strip accepted"); } catch (IOException expected) { checks++; }
+        try { CatalogImages.read(new byte[]{1, 2, 3}, false, false); throw new AssertionError("invalid image accepted"); } catch (IOException expected) { checks++; }
         CatalogScroll smooth = new CatalogScroll();
         smooth.limit(100); smooth.to(100);
         double first = smooth.step(1_000_000_000L);
@@ -106,7 +110,9 @@ public final class CatalogTest {
                 CatalogView view = new CatalogView(service, config);
                 view.render(canvas, 500, 100, 28, 400, false);
                 check(!canvas.names.contains("Popular") && !canvas.names.contains("Event"), "embedded Popular strip omits category headers");
-                check(canvas.fills.stream().anyMatch(rect -> rect[1] == 100 && rect[3] == 164), "embedded cards use the space freed by their header");
+                check(canvas.colorAt(132, 99) == 0 && canvas.colorAt(132, 100) != 0
+                        && canvas.colorAt(132, 163) != 0 && canvas.colorAt(132, 164) == 0,
+                        "embedded cards use the space freed by their header");
                 check(canvas.clips.stream().anyMatch(rect -> rect[0] == 100 && rect[2] == 400), "strip width is sixty percent and centered");
                 canvas.names.clear();
                 view.render(canvas, 500, 146, 144, 500, true);
@@ -145,22 +151,31 @@ public final class CatalogTest {
             }
         }
     }
+    static CatalogImages.Atlas singleImageAtlas(HeartCatalog.Theme theme, byte[] image) throws IOException {
+        return CatalogImages.prepare(theme, Map.of("image", CatalogImages.read(image, false, true)), true);
+    }
+
     private static void verifyDimensions() throws Exception {
         var theme = HeartCatalog.parse(CATALOG).themes.get("ice");
-        check(CatalogImages.atlas(theme, Map.of("image", image(256, 256))).width() == 256, "maximum supported sprite is accepted");
+        check(singleImageAtlas(theme, image(256, 256)).width() == 256, "maximum supported sprite is accepted");
+        var metadata = CatalogImages.read(image(1280, 256), true, false);
+        var strip = new HeartCatalog.Theme("strip", "Strip", "strip", Map.of());
+        check(metadata.width() == 256 && metadata.height() == 256 && metadata.pixels() == null
+                && CatalogImages.prepare(strip, Map.of("image", metadata), false) == null,
+                "dimension scan accepts a five-heart strip without decoding pixels or building an atlas");
         try {
-            CatalogImages.atlas(theme, Map.of("image", image(257, 16)));
+            CatalogImages.read(image(257, 16), false, false);
             throw new AssertionError("unsupported sprite width accepted");
         } catch (CatalogImages.UnsupportedDimensions expected) {
             var preview = expected.preview(theme);
             check(preview != null && preview.width() <= 64 && preview.height() <= 64, "unsupported sprite gets bounded preview");
         }
         try {
-            CatalogImages.decode(image(16, 257));
+            CatalogImages.read(image(16, 257), false, false);
             throw new AssertionError("unsupported sprite height accepted");
         } catch (CatalogImages.UnsupportedDimensions expected) { checks++; }
         try {
-            CatalogImages.decode(new byte[]{1, 2, 3});
+            CatalogImages.read(new byte[]{1, 2, 3}, false, false);
             throw new AssertionError("invalid PNG accepted");
         } catch (CatalogImages.UnsupportedDimensions wrong) {
             throw new AssertionError("invalid PNG incorrectly requests update", wrong);
@@ -224,10 +239,12 @@ public final class CatalogTest {
         Path directory = Files.createTempDirectory("heartistica-startup-test-");
         AtomicInteger manifests = new AtomicInteger(), images = new AtomicInteger(), uploads = new AtomicInteger();
         CountDownLatch installed = new CountDownLatch(1);
+        CountDownLatch previewInstalled = new CountDownLatch(1);
         try {
             try (CatalogService service = new CatalogService(directory, CATALOG, atlas -> {
                 uploads.incrementAndGet();
                 if (atlas.id().equals("ice")) installed.countDown();
+                if (atlas.id().equals("bad")) previewInstalled.countDown();
             }, (uri, etag, limit) -> {
                 if (uri.getPath().endsWith("catalog.json")) {
                     manifests.incrementAndGet(); return new CatalogHttp.Response(200, "catalog-v1", manifest);
@@ -242,9 +259,11 @@ public final class CatalogTest {
                 while (!service.needsUpdate("bad") && System.nanoTime() < deadline) Thread.sleep(2);
                 check(service.needsUpdate("bad"), "startup checks unsupported hearts without opening a screen");
                 check(manifests.get() == 1 && images.get() == 2, "startup scans every remote theme and starts only once");
-                check(installed.getCount() == 1, "startup validation does not upload unused full textures");
+                check(uploads.get() == 0, "startup validation does not upload textures or previews");
                 service.request("ice");
                 check(installed.await(5, TimeUnit.SECONDS), "validated heart installs on demand");
+                service.request("bad");
+                check(previewInstalled.await(5, TimeUnit.SECONDS), "unsupported artwork builds a preview on demand");
                 check(images.get() == 2, "on-demand installation reuses the startup image cache");
             }
         } finally {
@@ -263,6 +282,13 @@ public final class CatalogTest {
         public void heart(String id, int x, int y, int size) {}
         public void clip(int x, int y, int right, int bottom) { clips.add(new int[]{x, y, right, bottom}); }
         public void unclip() {}
+        int colorAt(int x, int y) {
+            int color = 0;
+            for (int[] rect : fills) {
+                if (x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3]) color = rect[4];
+            }
+            return color;
+        }
     }
     private static void verifyLayout() throws Exception {
         var data = com.google.gson.JsonParser.parseString(CATALOG).getAsJsonObject();
@@ -283,9 +309,19 @@ public final class CatalogTest {
             CatalogView view = new CatalogView(service, config);
             FakeCanvas first = new FakeCanvas();
             view.render(first, 600, 100, 28, 400, false, 1_000_000_000L);
+            check(first.colorAt(194, 100) == 0 && first.colorAt(195, 100) == 0xFF555555
+                    && first.colorAt(252, 100) == 0xFF555555 && first.colorAt(253, 100) == 0,
+                    "upper card corners cut three pixels from both ends of the top border");
+            check(first.colorAt(192, 163) == 0 && first.colorAt(193, 163) == 0xFF555555
+                    && first.colorAt(254, 163) == 0xFF555555 && first.colorAt(255, 163) == 0,
+                    "lower card corners cut one pixel from both ends of the bottom border");
+            check(first.colorAt(195, 101) == 0xB3000000 && first.colorAt(224, 130) == 0xB3000000,
+                    "the inset and center use the same translucent black background");
             check(first.clips.stream().anyMatch(rect -> rect[0] == 120 && rect[2] == 480), "resized strip remains sixty percent wide");
-            check(first.fills.stream().anyMatch(rect -> rect[3] - rect[1] == 2 && rect[4] == 0xFF121318), "catalog scrollbar track stays two pixels tall with the darker background");
-            check(first.fills.stream().anyMatch(rect -> rect[3] - rect[1] == 2 && rect[4] == 0xFF454851), "scrollable rows use the darker visible thumb");
+            check(first.colorAt(479, 169) == 0xFF0E0F13 && first.colorAt(479, 170) == 0
+                    && first.colorAt(478, 170) == 0xFF0E0F13, "scroll track retains two pixels of height with a cut lower corner");
+            check(first.colorAt(120, 169) == 0xFF373A41 && first.colorAt(120, 170) == 0
+                    && first.colorAt(121, 170) == 0xFF373A41, "scroll thumb uses the darker color and the same cut corner");
             check(view.click(470, 172, 0), "horizontal scrollbar can be grabbed");
             check(view.drag(480), "horizontal scrollbar can be dragged");
             check(view.release(), "scrollbar releases capture");
@@ -296,14 +332,16 @@ public final class CatalogTest {
             check(view.scrolling(200, 150, 0, -1), "embedded row supports wheel scrolling");
             FakeCanvas fullCanvas = new FakeCanvas();
             view.render(fullCanvas, 600, 146, 144, 400, true, 3_000_000_000L);
-            check(fullCanvas.fills.stream().anyMatch(rect -> rect[3] - rect[1] == 2 && rect[4] == 0xFF24262C),
-                    "short catalog categories use the darker inactive separator");
+            check(fullCanvas.colorAt(120, 230) == 0xFF1D1E23 && fullCanvas.colorAt(479, 230) == 0xFF1D1E23
+                    && fullCanvas.colorAt(120, 231) == 0 && fullCanvas.colorAt(479, 231) == 0
+                    && fullCanvas.colorAt(121, 231) == 0xFF1D1E23 && fullCanvas.colorAt(478, 231) == 0xFF1D1E23,
+                    "the inactive separator has a darker color and both lower corners cut by one pixel");
             check(view.scrolling(300, 170, 0, -1), "full catalog supports vertical wheel scrolling over cards");
             Path reports = Path.of("build", "reports");
             Files.createDirectories(reports);
             for (int[] size : List.of(new int[]{854, 480}, new int[]{426, 240})) {
                 try (RenderCanvas canvas = new RenderCanvas(size[0], size[1])) {
-                    canvas.fill(0, 0, size[0], size[1], 0xFF0B0E14);
+                    canvas.fill(0, 0, size[0], size[1], SettingsColors.MENU_BACKGROUND | 0xFF000000);
                     canvas.text("Heart Catalog", size[0] / 2, 12, 0xFFFFFFFF);
                     canvas.fill(size[0] / 2 - 155, 30, size[0] / 2 - 3, 50, 0xFF444852);
                     canvas.text("Restore", size[0] / 2 - 79, 36, 0xFFFFFFFF);

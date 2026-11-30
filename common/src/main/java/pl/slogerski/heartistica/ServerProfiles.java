@@ -122,7 +122,7 @@ final class ServerProfiles {
         try {
             if (!Files.exists(profilesPath) && !Files.exists(backupPath())) return;
             profiles.putAll(read(profilesPath));
-        } catch (UnsupportedSchema error) {
+        } catch (UnsupportedSchema | HeartisticaConfig.UnsupportedVersion error) {
             writable = false;
             LOGGER.log(System.Logger.Level.WARNING, "Server profiles use an unsupported schema; file left unchanged");
         } catch (IOException | RuntimeException error) {
@@ -180,7 +180,7 @@ final class ServerProfiles {
             if (Files.isRegularFile(target)) {
                 boolean valid = true;
                 try { read(target); }
-                catch (UnsupportedSchema error) { throw error; }
+                catch (UnsupportedSchema | HeartisticaConfig.UnsupportedVersion error) { throw error; }
                 catch (IOException | RuntimeException error) {
                     if (!recovered) throw error;
                     valid = false;

@@ -14,6 +14,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4fc;
@@ -52,25 +53,27 @@ final class EntityHeartRenderer {
         TARGETS.beginTick();
         long now = Util.getMillis();
         double rangeSquared = config.rangeSquared();
-        for (var player : level.players()) updateEntity(minecraft, player, config, rangeSquared, now);
-        TARGETS.finishPlayers();
+        for (var player : level.players()) updateEntity(minecraft, player, false, config, rangeSquared, now);
+        TARGETS.finishSelection();
         if (mobsEnabled(minecraft, config)) {
-            Iterable<? extends Entity> nearby = config.range == 0 ? level.entitiesForRendering()
-                    : level.getEntitiesOfClass(Mob.class, minecraft.player.getBoundingBox().inflate(config.range));
+            double mobRangeSquared = config.mobRangeSquared();
+            Iterable<? extends Entity> nearby = config.mobRange == 0 ? level.entitiesForRendering()
+                    : level.getEntitiesOfClass(Mob.class, minecraft.player.getBoundingBox().inflate(config.mobRange));
             for (Entity entity : nearby) {
-                if (entity instanceof Mob mob) updateEntity(minecraft, mob, config, rangeSquared, now);
+                if (entity instanceof Mob mob) updateEntity(minecraft, mob, true, config, mobRangeSquared, now);
             }
         }
         TARGETS.finishTick();
     }
 
-    private static void updateEntity(Minecraft minecraft, LivingEntity entity, HeartisticaConfig config,
+    private static void updateEntity(Minecraft minecraft, LivingEntity entity, boolean mob, HeartisticaConfig config,
                                      double rangeSquared, long now) {
         if (!baseEligible(minecraft.player, entity)) return;
         double distance = minecraft.player.distanceToSqr(entity);
         if (distance > rangeSquared) return;
-        EntityState state = TARGETS.update(entity, entity instanceof Mob, distance,
-                entity.getHealth(), entity.getMaxHealth(), entity.getAbsorptionAmount(), config, now);
+        float absorption = mob ? 0 : entity.getAbsorptionAmount();
+        EntityState state = TARGETS.update(entity, mob, distance,
+                entity.getHealth(), entity.getMaxHealth(), absorption, config, now);
         if (state == null) return;
         state.text = Component.literal(state.display.label);
         state.textWidth = minecraft.font.width(state.text);
@@ -103,7 +106,11 @@ final class EntityHeartRenderer {
         Camera camera = context.camera();
         Vec3 cameraPos = camera.position();
         float partialTick = context.partialTick();
-        float scale = 0.025F * config.scalePercent / 100;
+        float playerScale = 0.025F * config.scalePercent / 100;
+        float mobScale = 0.025F * config.mobScalePercent / 100;
+        double playerHeight = config.heightAboveHead();
+        double mobHeight = config.mobHeightAboveHead();
+        var frustum = camera.getCullFrustum();
         HeartStyles.Style style = HeartStyles.selected();
         style.resolve(minecraft);
         var icon = style.icon(HeartDisplayState.FULL);
@@ -113,23 +120,29 @@ final class EntityHeartRenderer {
         Matrix4fc cameraRotation = new Matrix4f().rotation(camera.rotation());
         for (EntityState state : TARGETS.selected()) {
             LivingEntity entity = state.entity;
-            if ((!showMobs && entity instanceof Mob) || !baseEligible(minecraft.player, entity)
-                    || !config.shouldDisplayHealth(entity.getHealth(), entity.getMaxHealth(), entity.getAbsorptionAmount())) continue;
+            boolean mob = entity instanceof Mob;
+            if ((mob && !showMobs) || !baseEligible(minecraft.player, entity)) continue;
+            if (!config.shouldDisplayHealth(entity.getHealth(), entity.getMaxHealth(), mob ? 0 : entity.getAbsorptionAmount())) continue;
             HeartDisplayState display = state.display;
             int rows = display.rows();
             if (rows == 0) continue;
             boolean numeric = !display.label.isEmpty();
             Vec3 position = entity.getPosition(partialTick);
-            double anchorY = position.y + entity.getBbHeight() + config.heightAboveHead();
+            float scale = mob ? mobScale : playerScale;
+            double height = mob ? mobHeight : playerHeight;
+            double anchorY = position.y + entity.getBbHeight() + height;
             float startX = display.startX(heartWidth, advance, state.anchorWidth);
-            if (!inView(camera, cameraPos, position, anchorY)) continue;
+            double radius = display.renderRadius(startX, heartWidth, advance, state.textWidth, rows, scale);
+            if (frustum != null && !frustum.isVisible(new AABB(
+                    position.x - radius, anchorY - radius, position.z - radius,
+                    position.x + radius, anchorY + radius, position.z + radius))) continue;
             if (state.visibilityTick != tick || state.visibilityCamera == null
                     || state.visibilityCamera.distanceToSqr(cameraPos) > 1
                     || state.visibilityPosition.distanceToSqr(position) > 1
-                    || state.visibilityHeight != config.heightOffsetPixels || state.visibilityScale != config.scalePercent) {
+                    || state.visibilityHeight != height || state.visibilityScale != scale) {
                 state.visible = hasClearView(minecraft, entity, cameraPos, position, anchorY, rows, scale);
                 state.visibilityTick = tick; state.visibilityCamera = cameraPos; state.visibilityPosition = position;
-                state.visibilityHeight = config.heightOffsetPixels; state.visibilityScale = config.scalePercent;
+                state.visibilityHeight = height; state.visibilityScale = scale;
             }
             if (!state.visible) continue;
             pose.pushPose();
@@ -157,15 +170,6 @@ final class EntityHeartRenderer {
                 pose.popPose();
             }
         }
-        context.finish();
-    }
-
-    private static boolean inView(Camera camera, Vec3 cameraPos, Vec3 target, double targetY) {
-        double dx = target.x - cameraPos.x, dy = targetY - cameraPos.y, dz = target.z - cameraPos.z;
-        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (len < 0.001) return true;
-        var forward = camera.forwardVector();
-        return (dx * forward.x() + dy * forward.y() + dz * forward.z()) / len > -0.15;
     }
     private static boolean hasClearView(Minecraft minecraft, LivingEntity entity, Vec3 camera,
                                         Vec3 position, double anchorY, int rows, float scale) {
@@ -195,7 +199,8 @@ final class EntityHeartRenderer {
 
     private static final class EntityState extends HeartTargets.State<LivingEntity> {
         long visibilityTick = -1;
-        Component text = Component.empty(); int textWidth, anchorWidth, visibilityScale;
+        Component text = Component.empty(); int textWidth, anchorWidth;
+        float visibilityScale;
         double visibilityHeight;
         Vec3 visibilityCamera, visibilityPosition; boolean visible;
         EntityState(LivingEntity entity) { super(entity); }

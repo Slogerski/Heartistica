@@ -37,7 +37,7 @@ final class CatalogService implements AutoCloseable {
     private final Map<String, Long> retryAt = new HashMap<>();
     private final Set<String> ready = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Map<String, Long> unsupported = new java.util.concurrent.ConcurrentHashMap<>();
-    private final Set<String> previews = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Map<String, Boolean> previews = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Long> loadedAt = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<HeartCatalog.Theme, String> assetKeys = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile HeartCatalog catalog;
@@ -123,7 +123,7 @@ final class CatalogService implements AutoCloseable {
     }
     String preview(String id) {
         HeartCatalog.Theme theme = catalog.themes.get(id);
-        return theme != null && previews.contains(assetKey(theme)) ? id : "heartistica";
+        return theme != null && Boolean.TRUE.equals(previews.get(assetKey(theme))) ? id : "heartistica";
     }
     synchronized void installationFailed(String id) {
         ready.removeIf(key -> key.startsWith(id + ":"));
@@ -171,16 +171,21 @@ final class CatalogService implements AutoCloseable {
         if (theme == null || theme.images().isEmpty()) return;
         String key = assetKey(theme);
         boolean immutable = theme.images().values().stream().allMatch(asset -> !asset.hash().isEmpty());
-        if (unsupported.containsKey(key) && (immutable || System.currentTimeMillis() - unsupported.get(key) < 600_000)) return;
+        Long rejectedAt = unsupported.get(key);
+        if (rejectedAt != null && (immutable || System.currentTimeMillis() - rejectedAt < 600_000)
+                && (!install || previews.containsKey(key))) return;
         if (!install && loadedAt.containsKey(key) && (immutable || System.currentTimeMillis() - loadedAt.get(key) < 600_000)) return;
         if (ready.contains(key) && (immutable || System.currentTimeMillis() - loadedAt.getOrDefault(key, 0L) < 600_000)
                 || pending.contains(key) || System.currentTimeMillis() < retryAt.getOrDefault(key, 0L)) return;
         pending.add(key);
         if (!execute(() -> {
             try {
-                Map<String, byte[]> images = new HashMap<>();
-                for (var entry : theme.images().entrySet()) images.put(entry.getKey(), image(entry.getValue()));
-                CatalogImages.Atlas atlas = CatalogImages.atlas(theme, images);
+                Map<String, CatalogImages.Image> images = new HashMap<>();
+                boolean strip = theme.layout().equals("strip");
+                for (var entry : theme.images().entrySet()) {
+                    images.put(entry.getKey(), image(entry.getValue(), strip, install));
+                }
+                CatalogImages.Atlas atlas = CatalogImages.prepare(theme, images, install);
                 if (worker.isShutdown() || !theme.equals(catalog.themes.get(id))) return;
                 loadedAt.put(key, System.currentTimeMillis());
                 if (install) ready.add(key);
@@ -195,11 +200,17 @@ final class CatalogService implements AutoCloseable {
                     loadedAt.remove(key);
                     selectionCatalog = null;
                 }
-                try {
-                    CatalogImages.Atlas preview = error.preview(theme);
-                    if (preview != null) { installer.accept(preview); previews.add(key); }
-                } catch (IOException | RuntimeException | LinkageError previewError) {
-                    warn("Could not create catalog heart preview " + id, previewError);
+                if (install) {
+                    previews.put(key, false);
+                    try {
+                        CatalogImages.Atlas preview = error.preview(theme);
+                        if (preview != null) {
+                            installer.accept(preview);
+                            previews.put(key, true);
+                        }
+                    } catch (IOException | RuntimeException | LinkageError previewError) {
+                        warn("Could not create catalog heart preview " + id, previewError);
+                    }
                 }
             } catch (IOException | RuntimeException | LinkageError error) {
                 ready.remove(key);
@@ -226,44 +237,62 @@ final class CatalogService implements AutoCloseable {
         }
     }
 
-    private byte[] image(HeartCatalog.Asset asset) throws IOException {
+    private CatalogImages.Image image(HeartCatalog.Asset asset, boolean strip, boolean decodePixels) throws IOException {
         String key = CatalogImages.sha((asset.url() + "|" + asset.hash()).getBytes(StandardCharsets.UTF_8), false);
         Path file = directory.resolve("images").resolve(key + ".png");
         Path metadata = directory.resolve("images").resolve(key + ".etag");
         byte[] cached = readCache(file, CatalogImages.MAX_BYTES);
+        CatalogImages.Image cachedImage = null;
+        CatalogImages.UnsupportedDimensions cachedUnsupported = null;
         if (cached != null && CatalogImages.matches(cached, asset.hash())) {
             try {
-                CatalogImages.decode(cached);
-            } catch (CatalogImages.UnsupportedDimensions error) { throw error; }
-            catch (IOException | RuntimeException error) { warnCache(error); cached = null; }
-            if (cached != null) {
-                if (!asset.hash().isEmpty()) return cached;
-                try {
-                    if (System.currentTimeMillis() - Files.getLastModifiedTime(file).toMillis() < 600_000) return cached;
-                } catch (IOException | RuntimeException error) { warnCache(error); }
+                cachedImage = CatalogImages.read(cached, strip, decodePixels);
+            } catch (CatalogImages.UnsupportedDimensions error) { cachedUnsupported = error; }
+            catch (IOException | RuntimeException error) { warnCache(error); }
+            if ((cachedImage != null || cachedUnsupported != null) && (!asset.hash().isEmpty() || freshImage(file))) {
+                if (cachedUnsupported != null) throw cachedUnsupported;
+                return cachedImage;
             }
-        } else cached = null;
+        }
         try {
-            byte[] tag = cached == null ? null : readCache(metadata, 512);
+            boolean usableCache = cachedImage != null || cachedUnsupported != null;
+            byte[] tag = usableCache ? readCache(metadata, 512) : null;
             String etag = tag == null ? "" : new String(tag, StandardCharsets.UTF_8);
             var response = fetcher.get(asset.url(), etag, CatalogImages.MAX_BYTES);
-            if (response.status() == 304 && cached != null) {
+            if (response.status() == 304 && usableCache) {
                 try { Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis())); }
                 catch (IOException | RuntimeException error) { warnCache(error); }
-                return cached;
+                if (cachedUnsupported != null) throw cachedUnsupported;
+                return cachedImage;
             }
             if (response.status() != 200 || !CatalogImages.matches(response.body(), asset.hash())) throw new IOException("Invalid catalog image response or SHA");
-            CatalogImages.decode(response.body());
-            if (writeCache(file, response.body())) writeCache(metadata, response.etag().getBytes(StandardCharsets.UTF_8));
-            try { trimImages(file); }
-            catch (IOException | RuntimeException error) { warnCache(error); }
-            return response.body();
+            try {
+                CatalogImages.Image downloaded = CatalogImages.read(response.body(), strip, decodePixels);
+                cacheImage(file, metadata, response);
+                return downloaded;
+            } catch (CatalogImages.UnsupportedDimensions error) {
+                cacheImage(file, metadata, response);
+                throw error;
+            }
         } catch (CatalogImages.UnsupportedDimensions error) {
             throw error;
         } catch (IOException | RuntimeException | LinkageError error) {
-            if (cached != null) return cached;
+            if (cachedImage != null) return cachedImage;
+            if (cachedUnsupported != null) throw cachedUnsupported;
             throw new IOException("Catalog image unavailable", error);
         }
+    }
+
+    private boolean freshImage(Path file) {
+        try { return System.currentTimeMillis() - Files.getLastModifiedTime(file).toMillis() < 600_000; }
+        catch (IOException | RuntimeException error) { warnCache(error); return false; }
+    }
+
+    private void cacheImage(Path file, Path metadata, CatalogHttp.Response response) {
+        if (!writeCache(file, response.body())) return;
+        writeCache(metadata, response.etag().getBytes(StandardCharsets.UTF_8));
+        try { trimImages(file); }
+        catch (IOException | RuntimeException error) { warnCache(error); }
     }
 
     synchronized String selected(HeartisticaConfig config) {

@@ -64,25 +64,27 @@ final class EntityHeartRenderer {
         TARGETS.beginTick();
         long now = Util.getMeasuringTimeMs();
         double rangeSquared = config.rangeSquared();
-        for (var player : world.getPlayers()) updateEntity(client, player, config, rangeSquared, now);
-        TARGETS.finishPlayers();
+        for (var player : world.getPlayers()) updateEntity(client, player, false, config, rangeSquared, now);
+        TARGETS.finishSelection();
         if (mobsEnabled(client, config)) {
-            Iterable<? extends Entity> nearby = config.range == 0 ? world.getEntities()
-                    : world.getEntitiesByClass(MobEntity.class, client.player.getBoundingBox().expand(config.range), mob -> true);
+            double mobRangeSquared = config.mobRangeSquared();
+            Iterable<? extends Entity> nearby = config.mobRange == 0 ? world.getEntities()
+                    : world.getEntitiesByClass(MobEntity.class, client.player.getBoundingBox().expand(config.mobRange), mob -> true);
             for (Entity entity : nearby) {
-                if (entity instanceof MobEntity mob) updateEntity(client, mob, config, rangeSquared, now);
+                if (entity instanceof MobEntity mob) updateEntity(client, mob, true, config, mobRangeSquared, now);
             }
         }
         TARGETS.finishTick();
     }
 
-    private static void updateEntity(MinecraftClient client, LivingEntity entity, HeartisticaConfig config,
+    private static void updateEntity(MinecraftClient client, LivingEntity entity, boolean mob, HeartisticaConfig config,
                                      double rangeSquared, long now) {
         if (!baseEligible(client.player, entity)) return;
         double distance = client.player.squaredDistanceTo(entity);
         if (distance > rangeSquared) return;
-        EntityState state = TARGETS.update(entity, entity instanceof MobEntity, distance,
-                entity.getHealth(), entity.getMaxHealth(), entity.getAbsorptionAmount(), config, now);
+        float absorption = mob ? 0 : entity.getAbsorptionAmount();
+        EntityState state = TARGETS.update(entity, mob, distance,
+                entity.getHealth(), entity.getMaxHealth(), absorption, config, now);
         if (state == null) return;
         state.text = Text.literal(state.display.label);
         state.textWidth = client.textRenderer.getWidth(state.text);
@@ -118,7 +120,10 @@ final class EntityHeartRenderer {
         Camera camera = context.camera();
         Vec3d cameraPos = context.cameraPos();
         float tickDelta = context.tickDelta();
-        float scale = 0.025F * config.scalePercent / 100;
+        float playerScale = 0.025F * config.scalePercent / 100;
+        float mobScale = 0.025F * config.mobScalePercent / 100;
+        double playerHeight = config.heightAboveHead();
+        double mobHeight = config.mobHeightAboveHead();
         HeartStyles.Style style = HeartStyles.selected();
         style.resolve(client);
         var icon = style.icon(HeartDisplayState.FULL);
@@ -132,19 +137,19 @@ final class EntityHeartRenderer {
         try {
             for (EntityState state : TARGETS.selected()) {
                 LivingEntity entity = state.entity;
-                if ((!showMobs && entity instanceof MobEntity) || !baseEligible(client.player, entity)
-                        || !config.shouldDisplayHealth(entity.getHealth(), entity.getMaxHealth(), entity.getAbsorptionAmount())) continue;
+                boolean mob = entity instanceof MobEntity;
+                if ((mob && !showMobs) || !baseEligible(client.player, entity)) continue;
+                if (!config.shouldDisplayHealth(entity.getHealth(), entity.getMaxHealth(), mob ? 0 : entity.getAbsorptionAmount())) continue;
                 HeartDisplayState display = state.display;
                 int rows = display.rows();
                 if (rows == 0) continue;
                 boolean numeric = !display.label.isEmpty();
                 Vec3d position = entity.getLerpedPos(tickDelta);
-                double anchorY = position.y + entity.getHeight() + config.heightAboveHead();
+                float scale = mob ? mobScale : playerScale;
+                double height = mob ? mobHeight : playerHeight;
+                double anchorY = position.y + entity.getHeight() + height;
                 float startX = display.startX(heartWidth, heartAdvance, state.anchorWidth);
-                float width = numeric ? state.textWidth + 1 + heartWidth
-                        : (Math.min(display.slots, HeartDisplayState.HEARTS_PER_ROW) - 1) * heartAdvance + heartWidth;
-                double radius = Math.hypot(Math.max(Math.abs(startX), Math.abs(startX + width)),
-                        Math.max(ICON_HEIGHT, (rows - 1) * ICON_HEIGHT)) * scale;
+                double radius = display.renderRadius(startX, heartWidth, heartAdvance, state.textWidth, rows, scale);
                 if (!context.isVisible(new Box(
                         position.x - radius, anchorY - radius, position.z - radius,
                         position.x + radius, anchorY + radius, position.z + radius))) continue;
@@ -152,14 +157,14 @@ final class EntityHeartRenderer {
                 if (state.visibilityTick != tick || state.visibilityCamera == null
                         || state.visibilityCamera.squaredDistanceTo(cameraPos) > 1
                         || state.visibilityPosition.squaredDistanceTo(position) > 1
-                        || state.visibilityHeight != config.heightOffsetPixels
-                        || state.visibilityScale != config.scalePercent) {
+                        || state.visibilityHeight != height
+                        || state.visibilityScale != scale) {
                     state.visible = hasClearView(client, entity, cameraPos, position, anchorY, rows, scale);
                     state.visibilityTick = tick;
                     state.visibilityCamera = cameraPos;
                     state.visibilityPosition = position;
-                    state.visibilityHeight = config.heightOffsetPixels;
-                    state.visibilityScale = config.scalePercent;
+                    state.visibilityHeight = height;
+                    state.visibilityScale = scale;
                 }
                 if (!state.visible) continue;
                 if (renderBuffers == null) renderBuffers = new HeartRenderBuffers(style.layer());
@@ -232,7 +237,8 @@ final class EntityHeartRenderer {
     private static final class EntityState extends HeartTargets.State<LivingEntity> {
         long visibilityTick = -1;
         Text text = Text.empty();
-        int textWidth, anchorWidth, visibilityScale;
+        int textWidth, anchorWidth;
+        float visibilityScale;
         double visibilityHeight;
         Vec3d visibilityCamera, visibilityPosition;
         boolean visible;

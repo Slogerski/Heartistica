@@ -77,10 +77,9 @@ final class CatalogView {
                     service.request(id);
                     boolean needsUpdate = service.needsUpdate(id);
                     boolean selected = service.selected(config).equals(id);
-                    canvas.fill(cardX, cardY, cardX + size, cardY + size, selected ? 0xFFCA6174 : 0xFF666666);
-                    canvas.fill(cardX + 1, cardY + 1, cardX + size - 1, cardY + size - 1, 0xFF252831);
+                    drawCard(canvas, cardX, cardY, size, selected ? 0xFFCA6174 : 0xFF555555);
                     canvas.heart(needsUpdate ? service.preview(id) : id, cardX + 12, cardY + 5, 40);
-                    if (needsUpdate) canvas.fill(cardX + 1, cardY + 1, cardX + size - 1, cardY + 48, 0x99000000);
+                    if (needsUpdate) canvas.fill(cardX + 12, cardY + 5, cardX + 52, cardY + 45, 0x99000000);
                     String name = needsUpdate ? UiText.get(config.language, "heartistica.catalog.need_update") : name(id);
                     if (!needsUpdate && name.length() > 10) name = name.substring(0, 9) + "…";
                     canvas.text(name, cardX + size / 2, cardY + 50, 0xFFEEEEEE);
@@ -89,14 +88,40 @@ final class CatalogView {
                 canvas.unclip();
             }
             int sliderY = cardY + size + 5;
-            canvas.fill(x, sliderY, x + stripWidth, sliderY + 2, 0xFF121318);
-            int thumb = thumbWidth(scroll, stripWidth);
-            int thumbX = x + (scroll.maximum() == 0 ? 0 : (int) Math.round((stripWidth - thumb) * scroll.step(now) / scroll.maximum()));
-            canvas.fill(thumbX, sliderY, thumbX + thumb, sliderY + 2, scroll.maximum() == 0 ? 0xFF24262C : 0xFF454851);
+            double maximum = scroll.maximum();
+            if (maximum == 0) {
+                drawSeparator(canvas, x, sliderY, stripWidth, SettingsColors.INACTIVE_SEPARATOR);
+            } else {
+                drawSeparator(canvas, x, sliderY, stripWidth, SettingsColors.SCROLL_TRACK);
+                int thumb = thumbWidth(scroll, stripWidth);
+                int thumbX = x + (int) Math.round((stripWidth - thumb) * scroll.step(now) / maximum);
+                drawSeparator(canvas, thumbX, sliderY, thumb, SettingsColors.SCROLL_THUMB);
+            }
             rows.add(new Row(scroll, x, sliderY, stripWidth, Math.max(top, cardY), Math.min(bottom, sliderY + 10)));
         }
         canvas.unclip();
         if (full && !service.status().isEmpty()) canvas.text(UiText.get(config.language, service.status()), width / 2, statusBottom - 10, 0xFFAAAAAA);
+    }
+
+    private static void drawSeparator(Canvas canvas, int x, int y, int width, int color) {
+        canvas.fill(x, y, x + width, y + 1, color);
+        if (width > 2) canvas.fill(x + 1, y + 1, x + width - 1, y + 2, color);
+    }
+
+    private static void drawCard(Canvas canvas, int x, int y, int size, int border) {
+        int right = x + size;
+        int bottom = y + size;
+        canvas.fill(x + 3, y, right - 3, y + 1, border);
+        drawCardBand(canvas, x + 2, y + 1, right - 2, y + 2, border);
+        drawCardBand(canvas, x + 1, y + 2, right - 1, y + 3, border);
+        drawCardBand(canvas, x, y + 3, right, bottom - 1, border);
+        canvas.fill(x + 1, bottom - 1, right - 1, bottom, border);
+    }
+
+    private static void drawCardBand(Canvas canvas, int x, int y, int right, int bottom, int border) {
+        canvas.fill(x, y, x + 1, bottom, border);
+        canvas.fill(x + 1, y, right - 1, bottom, 0xB3000000);
+        canvas.fill(right - 1, y, right, bottom, border);
     }
 
     private String name(String id) {

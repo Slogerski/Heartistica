@@ -1,6 +1,6 @@
-.gradle/
-.gradle-local/
-.kotlin/
+.*/
+!.githooks/
+!.github/
 build/
 out/
 bin/
@@ -11,20 +11,15 @@ logs/
 crash-reports/
 docs/
 
-.idea/
 *.iml
 *.ipr
 *.iws
-.vscode/
 *.code-workspace
 local.properties
 
 .env
 .env.*
 !.env.example
-.codex/
-.agents/
-.aws/
 
 *.log
 *.log.gz

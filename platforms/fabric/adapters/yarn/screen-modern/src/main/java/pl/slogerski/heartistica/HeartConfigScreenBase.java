@@ -28,6 +28,6 @@ abstract class HeartConfigScreenBase extends Screen {
 
     @Override
     public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
-        context.fill(0, 0, width, height, 0xE00B0E14);
+        context.fill(0, 0, width, height, SettingsColors.MENU_BACKGROUND);
     }
 }

@@ -23,6 +23,6 @@ abstract class HeartConfigScreenBase extends Screen {
         return onHeartScroll(x, y, 0, vertical);
     }
     protected final void drawHeartBackground(DrawContext context, int mouseX, int mouseY, float delta) {
-        renderBackground(context);
+        context.fill(0, 0, width, height, SettingsColors.MENU_BACKGROUND);
     }
 }

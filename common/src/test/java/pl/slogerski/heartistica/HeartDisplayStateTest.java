@@ -54,7 +54,14 @@ public final class HeartDisplayStateTest {
         s.update(Float.NaN, Float.POSITIVE_INFINITY, Float.NaN, true, true, true, 17000);
         check(s.label.equals("0/?"), "invalid floats cannot corrupt layout");
         s.update(199, Float.MAX_VALUE, Float.MAX_VALUE, false, false, true, 18000);
-        check(s.slots == 200, "server values cannot exceed layout buffers");
+        check(s.slots == 0 && !s.label.isEmpty() && s.rows() == 1, "large server values use one numeric row");
+        s.update(298, 300, 0, false, false, true, 18100);
+        check(s.label.equals("298/300") && s.slots == 0 && !s.goldLabel, "overflow preserves current and maximum HP");
+        s.update(199, 200, 0, false, false, true, 18200);
+        check(s.label.isEmpty() && s.slots == 100 && s.sprites[99] == HeartDisplayState.HALF,
+                "icon display returns when HP fits in the available rows");
+        s.update(20, 20, 204, false, true, true, 18300);
+        check(s.label.equals("204/?") && s.goldLabel, "large absorption keeps its value in absorption-only mode");
 
         s = new HeartDisplayState();
         s.update(60, 60, 0, false, false, true, 0);
@@ -166,7 +173,7 @@ public final class HeartDisplayStateTest {
         targets.beginTick();
         var farState = targets.update(far, false, 64, 10, 20, 0, config, 0);
         var nearState = targets.update(near, false, 4, 10, 20, 0, config, 0);
-        targets.finishPlayers();
+        targets.finishSelection();
         var mobState = targets.update(mob, true, 1, 6, 10, 0, config, 0);
         check(targets.update(healthyMob, true, 2, 10, 10, 0, config, 0) == null,
                 "hidden healthy mob does not allocate display state");
@@ -175,9 +182,22 @@ public final class HeartDisplayStateTest {
                 && targets.selected().get(1) == mobState, "mob hearts do not consume the nearest player limit");
         check(mobState.display.rows() == 1 && mobState.display.slots == 5, "mob hearts use the common display layout");
 
+        config.nearestMobs = 1;
+        Object farMob = new Object();
+        targets.beginTick();
+        targets.update(far, false, 64, 10, 20, 0, config, 25);
+        targets.update(near, false, 4, 10, 20, 0, config, 25);
+        targets.finishSelection();
+        targets.update(farMob, true, 9, 6, 10, 0, config, 25);
+        targets.update(mob, true, 1, 6, 10, 0, config, 25);
+        targets.update(healthyMob, true, 0.5, 10, 10, 0, config, 25);
+        targets.finishTick();
+        check(targets.selected().equals(java.util.List.of(nearState, mobState)),
+                "nearest mob limit ignores hidden mobs and does not affect the player limit");
+
         targets.beginTick();
         check(targets.update(near, false, 4, 10, 20, 0, config, 50) == null, "unchanged player reuses the display");
-        targets.finishPlayers();
+        targets.finishSelection();
         targets.finishTick();
         check(targets.selected().size() == 1 && targets.selected().get(0) == nearState,
                 "selection drops mobs that are no longer tracked");
@@ -185,13 +205,42 @@ public final class HeartDisplayStateTest {
         config.numericDisplay = true;
         targets.beginTick();
         var newFarState = targets.update(far, false, 64, 10, 20, 0, config, 100);
-        targets.finishPlayers();
+        targets.finishSelection();
         targets.finishTick();
         check(newFarState != farState && newFarState.display.rows() == 1
                 && newFarState.display.startX(8, 7, 30) == -20.5F,
                 "returning entity starts with fresh state and the shared text anchor");
         targets.clear();
         check(targets.selected().isEmpty(), "clearing world state clears the selection");
+
+        config.numericDisplay = false;
+        targets.beginTick();
+        targets.update(mob, true, 1, 60, 60, 4, config, 0);
+        targets.finishTick();
+        check(targets.selected().isEmpty(), "a healthy mob with absorption stays hidden");
+        targets.beginTick();
+        mobState = targets.update(mob, true, 1, 40, 60, 4, config, 50);
+        targets.finishTick();
+        check(mobState.display.rows() == 3 && mobState.display.slots == 30
+                && mobState.display.sprites[29] == HeartDisplayState.EMPTY, "first hit shows the third row without absorption");
+        targets.beginTick();
+        targets.update(mob, true, 1, 40, 60, 4, config, 5049);
+        targets.finishTick();
+        check(mobState.display.rows() == 3, "mob keeps empty upper hearts for five seconds");
+        targets.beginTick();
+        targets.update(mob, true, 1, 40, 60, 4, config, 5050);
+        targets.finishTick();
+        check(mobState.display.rows() == 2 && mobState.display.slots == 20, "empty upper row expires for mobs");
+        config.numericDisplay = true;
+        targets.beginTick();
+        var numericMob = targets.update(mob, true, 1, 298, 300, 20, config, 5100);
+        targets.finishTick();
+        check(numericMob.display.label.equals("298/300") && !numericMob.display.goldLabel, "numeric mob health ignores absorption");
+        config.onlyAbsorption = true;
+        targets.beginTick();
+        targets.update(mob, true, 1, 40, 60, 4, config, 5150);
+        targets.finishTick();
+        check(!config.showMobs(true) && targets.selected().isEmpty(), "absorption-only mode excludes mob indicators");
     }
 
     private static void verifyConfiguration() throws Exception {
@@ -221,7 +270,14 @@ public final class HeartDisplayStateTest {
             Files.writeString(file, "{\"configVersion\":3,\"heightOffsetPixels\":0}");
             check(HeartisticaConfig.load(file).heightOffsetPixels == 0, "saved height is not overwritten by new default");
             check(HeartisticaConfig.load(file).onlyWhenDamaged, "existing config without damage filter enables it");
-            check(!HeartisticaConfig.load(file).showMobs(false), "existing config without mob preference leaves multiplayer off");
+            config = HeartisticaConfig.load(file);
+            check(config.showMobs(true) && !config.showMobs(false),
+                    "existing settings without mob preferences enable hearts only in singleplayer");
+            Files.writeString(file, "{\"configVersion\":5,\"range\":24,\"nearestPlayers\":3,\"scalePercent\":150,"
+                    + "\"heightOffsetPixels\":-2.5,\"showMobsInMultiplayer\":true}");
+            config = HeartisticaConfig.load(file);
+            check(config.mobRange == 24 && config.mobScalePercent == 150 && config.mobHeightOffsetPixels == -2.5
+                    && config.nearestMobs == 0 && config.showMobs(false), "older settings preserve existing mob appearance and eligibility");
             Files.writeString(file, "{\"range\":999,\"nearestPlayers\":-1,\"scalePercent\":1,\"heightOffsetPixels\":100,"
                     + "\"heartStyle\":\"../invalid\",\"onlyAbsorption\":true,\"onlyDamagedWithoutAbsorption\":true}");
             config = HeartisticaConfig.load(file);
@@ -233,12 +289,21 @@ public final class HeartDisplayStateTest {
             check(config.rangeSquared() == Double.POSITIVE_INFINITY, "OFF removes distance limit");
             config.heartStyle = "heartistica";
             config.onlyWhenDamaged = false;
+            config.showMobsInSingleplayer = false;
             config.showMobsInMultiplayer = true;
+            config.mobRange = 24;
+            config.nearestMobs = 6;
+            config.mobScalePercent = 130;
+            config.mobHeightOffsetPixels = -1.5;
             config.save(file);
             check(!Files.readString(file).contains("onlyDamagedWithoutAbsorption"), "removed filter is not saved");
             config = HeartisticaConfig.load(file);
             check(!config.onlyWhenDamaged, "damage filter preference survives save and reload");
-            check(config.showMobs(false), "multiplayer mob preference survives save and reload");
+            check(!config.showMobsInSingleplayer && config.showMobsInMultiplayer,
+                    "singleplayer and multiplayer mob preferences survive save and reload");
+            check(config.mobRangeSquared() == 576 && config.nearestMobs == 6 && config.mobScalePercent == 130
+                    && config.mobHeightOffsetPixels == -1.5 && config.range == 0 && config.scalePercent == 50,
+                    "mob and player sliders persist independently");
             config.enabled = false;
             check(!config.showMobs(true) && !config.showMobs(false), "master toggle disables mob hearts everywhere");
             check(config.range == 0 && config.heartStyle.equals("heartistica") && config.onlyAbsorption,
@@ -250,8 +315,17 @@ public final class HeartDisplayStateTest {
             check(config.heightOffsetPixels == 4, "reset restores plus four pixel height");
             check(config.onlyWhenDamaged, "reset enables damage filter");
             check(config.showMobs(true) && !config.showMobs(false), "reset restores the mob heart defaults");
-            check(config.configVersion == 5 && config.range == 48 && !config.onlyAbsorption,
+            check(config.mobRange == 48 && config.nearestMobs == 0 && config.mobScalePercent == 100
+                    && config.mobHeightOffsetPixels == 4, "reset restores default mob slider positions");
+            check(config.configVersion == 6 && config.range == 48 && !config.onlyAbsorption,
                     "reset restores version and defaults");
+            String newer = "{\"configVersion\":7,\"range\":12,\"newSetting\":true}";
+            Files.writeString(file, newer);
+            config = HeartisticaConfig.load(file);
+            check(config.range == 48, "newer settings are replaced by defaults in memory");
+            config.reset();
+            config.save(file);
+            check(Files.readString(file).equals(newer), "saving defaults preserves the newer configuration on disk");
         } finally {
             Files.deleteIfExists(file);
             Files.deleteIfExists(directory);
@@ -295,7 +369,12 @@ public final class HeartDisplayStateTest {
             check(profiles.canSave() && !profiles.hasProfile(), "connected server can create a profile");
             config.heightOffsetPixels = 2.5;
             config.nearestPlayers = 3;
+            config.showMobsInSingleplayer = false;
             config.showMobsInMultiplayer = true;
+            config.mobRange = 0;
+            config.nearestMobs = 12;
+            config.mobScalePercent = 75;
+            config.mobHeightOffsetPixels = -0.5;
             check(profiles.saveForServer(), "server profile can be saved");
             check(profiles.hasProfile() && profiles.canRestore(), "saved server profile can be removed");
             check(HeartisticaConfig.load(defaultsPath).heightOffsetPixels == 0.5, "saving server profile leaves global defaults unchanged");
@@ -303,7 +382,7 @@ public final class HeartDisplayStateTest {
                     .get("schemaVersion").getAsInt() == 1, "server profiles contain a schema version");
             profiles.useServer("other.example");
             check(config.heightOffsetPixels == 0.5 && config.nearestPlayers == 0, "unrelated server uses global defaults");
-            check(!config.showMobs(false), "enabling mob hearts in a server profile leaves other servers unchanged");
+            check(config.showMobs(true) && !config.showMobs(false), "other servers use global mob preferences");
             profiles.useServer("example.com");
             check(config.heightOffsetPixels == 2.5 && config.nearestPlayers == 3, "default-port server identity restores all settings");
             config.heightOffsetPixels = 3.5;
@@ -315,7 +394,10 @@ public final class HeartDisplayStateTest {
             profiles = new ServerProfiles(config, defaultsPath, profilesPath);
             profiles.useServer("example.com");
             check(config.heightOffsetPixels == 3.5 && config.nearestPlayers == 3, "server settings survive restart");
-            check(config.showMobs(false), "server profile retains its multiplayer mob preference");
+            check(!config.showMobs(true) && config.showMobs(false), "server profile retains both mob preferences independently");
+            check(config.mobRangeSquared() == Double.POSITIVE_INFINITY && config.nearestMobs == 12
+                    && config.mobScalePercent == 75 && config.mobHeightOffsetPixels == -0.5,
+                    "the mob sliders survive a server profile reload");
             profiles.useServer("example.com:25566");
             check(config.heightOffsetPixels == 0.5 && !profiles.hasProfile(), "custom port has a separate server identity");
             profiles.useServer("example.com");
@@ -344,6 +426,12 @@ public final class HeartDisplayStateTest {
             profiles.useServer("example.com");
             check(!profiles.canSave() && !profiles.saveForServer(), "unsupported schema blocks profile writes");
             check(Files.readString(profilesPath).equals(future), "unsupported schema file is left unchanged");
+            String newerProfile = "{\"schemaVersion\":1,\"servers\":{\"example.com\":{\"configVersion\":7,\"newSetting\":true}}}";
+            Files.writeString(profilesPath, newerProfile);
+            profiles = new ServerProfiles(config, defaultsPath, profilesPath);
+            profiles.useServer("example.com");
+            check(!profiles.canSave() && !profiles.saveForServer(), "a newer config inside a server profile blocks a downgrade");
+            check(Files.readString(profilesPath).equals(newerProfile), "newer profile survives a save attempt");
             check(ServerProfiles.serverKey(" Example.COM.:25565 ").equals("example.com"), "server keys normalize case and default port");
             check(ServerProfiles.serverKey("[::1]:25565").equals("[::1]"), "IPv6 default port is normalized");
             check(ServerProfiles.serverKey("../../escape") == null && ServerProfiles.serverKey("host\nname") == null,

@@ -41,7 +41,7 @@ final class HeartSpriteBoundsTest {
         reject(() -> HeartSpriteBounds.read(data(1, Integer.MAX_VALUE, 13, 11), 16, 16), "origin checks cannot overflow");
 
         var theme = new HeartCatalog.Theme("test", "Test", "single", Map.of());
-        var atlas = CatalogImages.atlas(theme, Map.of("image", png(full)));
+        var atlas = CatalogTest.singleImageAtlas(theme, png(full));
         check(atlas.width() == 16 && atlas.height() == 16, "atlas retains the original sprite dimensions");
         check(atlas.content().equals(bounds), "generated variants keep one shared crop");
         BufferedImage packed = ImageIO.read(new ByteArrayInputStream(atlas.png()));
@@ -60,7 +60,7 @@ final class HeartSpriteBoundsTest {
         try (var files = Files.list(Path.of("catalog/Event"))) {
             for (Path file : files.filter(path -> path.toString().endsWith(".png")).sorted().toList()) {
                 byte[] bytes = Files.readAllBytes(file);
-                var actual = CatalogImages.atlas(theme, Map.of("image", bytes));
+                var actual = CatalogTest.singleImageAtlas(theme, bytes);
                 check(actual.content().equals(HeartSpriteBounds.of(ImageIO.read(new ByteArrayInputStream(bytes)))),
                         file.getFileName() + " is normalized to its visible artwork");
             }

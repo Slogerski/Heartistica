@@ -15,6 +15,7 @@ import javax.imageio.stream.MemoryCacheImageInputStream;
 final class CatalogImages {
     static final int MAX_BYTES = 524_288;
     static final int MAX_SPRITE_SIZE = 256;
+    record Image(int width, int height, BufferedImage pixels) {}
     record Atlas(String id, int width, int height, int atlasWidth, int atlasHeight, HeartSpriteBounds content, byte[] png) {}
 
     static final class UnsupportedDimensions extends IOException {
@@ -41,15 +42,13 @@ final class CatalogImages {
                     int scale = Math.max(1, (Math.max(w, h) + 63) / 64);
                     parameters.setSourceSubsampling(scale, scale, 0, 0);
                     BufferedImage thumbnail = reader.read(0, parameters);
-                    ByteArrayOutputStream output = new ByteArrayOutputStream();
-                    ImageIO.write(thumbnail, "png", output);
-                    return atlas(new HeartCatalog.Theme(theme.id(), theme.name(), "single", Map.of()), Map.of("image", output.toByteArray()));
+                    return buildAtlas(theme.id(), new BufferedImage[]{thumbnail, null, null, null, null});
                 } finally { reader.dispose(); }
             }
         }
     }
 
-    static BufferedImage decode(byte[] bytes) throws IOException {
+    static Image read(byte[] bytes, boolean strip, boolean decodePixels) throws IOException {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_BYTES) throw new IOException("Invalid image size");
         try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
             var readers = ImageIO.getImageReaders(input);
@@ -60,32 +59,40 @@ final class CatalogImages {
                 reader.setInput(input, true, true);
                 int w = reader.getWidth(0), h = reader.getHeight(0);
                 if (w < 1 || h < 1) throw new IOException("Invalid image dimensions");
-                if (w > MAX_SPRITE_SIZE * 5 || h > MAX_SPRITE_SIZE) throw new UnsupportedDimensions(bytes);
-                return reader.read(0);
+                if (w > MAX_SPRITE_SIZE * (strip ? 5 : 1) || h > MAX_SPRITE_SIZE) throw new UnsupportedDimensions(bytes);
+                if (strip && w % 5 != 0) throw new IOException("Heart strip must have five equal columns");
+                return new Image(strip ? w / 5 : w, h, decodePixels ? reader.read(0) : null);
             } finally { reader.dispose(); }
         }
     }
 
-    static Atlas atlas(HeartCatalog.Theme theme, Map<String, byte[]> assets) throws IOException {
-        BufferedImage[] sprites = new BufferedImage[5];
-        if (theme.layout().equals("sprites")) {
-            String[] keys = {"full", "half", "empty", "absorptionFull", "absorptionHalf"};
-            for (int i = 0; i < keys.length; i++) if (assets.containsKey(keys[i])) sprites[i] = decode(assets.get(keys[i]));
-        } else {
-            BufferedImage image = decode(assets.get("image"));
-            if (theme.layout().equals("strip")) {
-                if (image.getWidth() % 5 != 0) throw new IOException("Heart strip must have five equal columns");
-                int w = image.getWidth() / 5;
-                for (int i = 0; i < 5; i++) sprites[i] = image.getSubimage(i * w, 0, w, image.getHeight());
-            } else sprites[0] = image;
+    static Atlas prepare(HeartCatalog.Theme theme, Map<String, Image> assets, boolean install) throws IOException {
+        boolean separateSprites = theme.layout().equals("sprites");
+        Image full = assets.get(separateSprites ? "full" : "image");
+        if (full == null) throw new IOException("Missing full heart sprite");
+        for (Image image : assets.values()) {
+            if (image.width() != full.width() || image.height() != full.height()) throw new IOException("Mismatched catalog sprites");
         }
-        if (sprites[0] == null) throw new IOException("Missing full heart sprite");
+        if (!install) return null;
+
+        BufferedImage[] sprites = new BufferedImage[5];
+        if (separateSprites) {
+            String[] keys = {"full", "half", "empty", "absorptionFull", "absorptionHalf"};
+            for (int i = 0; i < keys.length; i++) {
+                Image image = assets.get(keys[i]);
+                if (image != null) sprites[i] = image.pixels();
+            }
+        } else if (theme.layout().equals("strip")) {
+            int w = full.width(), h = full.height();
+            for (int i = 0; i < 5; i++) sprites[i] = full.pixels().getSubimage(i * w, 0, w, h);
+        } else {
+            sprites[0] = full.pixels();
+        }
+        return buildAtlas(theme.id(), sprites);
+    }
+
+    private static Atlas buildAtlas(String id, BufferedImage[] sprites) throws IOException {
         int w = sprites[0].getWidth(), h = sprites[0].getHeight();
-        if (w > MAX_SPRITE_SIZE || h > MAX_SPRITE_SIZE) throw new UnsupportedDimensions(assets.get(theme.layout().equals("sprites") ? "full" : "image"));
-        for (BufferedImage sprite : sprites) if (sprite != null && (sprite.getWidth() > MAX_SPRITE_SIZE || sprite.getHeight() > MAX_SPRITE_SIZE))
-            throw new UnsupportedDimensions(assets.get(theme.layout().equals("sprites") ? "full" : "image"));
-        for (BufferedImage sprite : sprites) if (sprite != null && (sprite.getWidth() != w || sprite.getHeight() != h))
-            throw new IOException("Mismatched catalog sprites");
         if (sprites[2] == null) sprites[2] = tint(sprites[0], false);
         if (sprites[1] == null) sprites[1] = half(sprites[0], sprites[2]);
         if (sprites[3] == null) sprites[3] = tint(sprites[0], true);
@@ -96,7 +103,7 @@ final class CatalogImages {
         for (int i = 0; i < sprites.length; i++) atlas.setRGB(i * (w + 2) + 1, 1, w, h, sprites[i].getRGB(0, 0, w, h, null, 0, w), 0, w);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         ImageIO.write(atlas, "png", output);
-        return new Atlas(theme.id(), w, h, aw, ah, content, output.toByteArray());
+        return new Atlas(id, w, h, aw, ah, content, output.toByteArray());
     }
 
     private static BufferedImage tint(BufferedImage source, boolean gold) {

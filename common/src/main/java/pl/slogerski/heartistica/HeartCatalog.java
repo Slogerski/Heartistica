@@ -140,7 +140,10 @@ final class HeartCatalog {
         return categories.stream().filter(row -> row.id().equalsIgnoreCase(id)).findFirst().map(Category::hearts).orElse(List.of());
     }
 
-    boolean eventActive(Instant now) { return !category("event").isEmpty() && !now.isBefore(startsAt) && now.isBefore(endsAt); }
+    boolean eventActive(Instant now) {
+        return !"none".equalsIgnoreCase(eventId) && !category("event").isEmpty()
+                && !now.isBefore(startsAt) && now.isBefore(endsAt);
+    }
     private static String text(JsonObject object, String key, String fallback) {
         return object.has(key) ? object.get(key).getAsString() : fallback;
     }
